@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "misinformation-containment-env"
+version = "1.0.0"
+description = "A multi-step reinforcement learning environment simulating a real-world social media content moderation system."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+  { name = "Aashritha Reddy" },
+]
+dependencies = [
+    "pydantic>=2.0.0",
+    "openenv-core>=0.2.0",
+    "openai"
+]
+
+[project.scripts]
+server = "server.app:main"
+
+[project.optional-dependencies]
+fastapi = ["fastapi>=0.100.0", "uvicorn>=0.22.0"]

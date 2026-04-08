@@ -1,0 +1,224 @@
+# openenv.yaml - OpenEnv Specification File
+# Misinformation Containment Environment v1.0
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: misinformation-containment-env
+version: "1.0.0"
+description: >
+  A multi-step reinforcement learning environment simulating a real-world social
+  media content moderation system. An intelligent agent must balance misinformation
+  containment against censorship of legitimate speech, managing platform trust,
+  viral spread dynamics, and multi-queue review pipelines.
+
+authors:
+  - name: Aashritha Reddy
+    role: Environment Designer & RL Researcher
+
+license: MIT
+language: python
+python_requires: ">=3.7"
+
+# ── Environment API ───────────────────────────────────────────────────────────
+api:
+  class: MisinformationEnv
+  module: environment
+  methods:
+    reset:
+      signature: "reset() -> EnvState"
+      description: >
+        Resets environment and returns the initial EnvState dataclass.
+        Loads a post pool filtered by task difficulty_filter.
+    step:
+      signature: "step(action: str) -> Tuple[EnvState, float, bool, Dict]"
+      description: >
+        Takes a string action on the current post.
+        Returns (next_state, reward, done, info).
+      args:
+        action:
+          type: str
+          enum: ["allow", "flag_for_review", "block", "request_verification"]
+    state:
+      signature: "state() -> Dict[str, Any]"
+      description: >
+        Returns full serializable environment state dict.
+        Required by OpenEnv spec. Includes all queues, trust, metrics snapshot.
+    get_metrics:
+      signature: "get_metrics() -> Dict[str, Any]"
+      description: >
+        Returns performance metrics including normalized_score in [0.0, 1.0].
+
+# ── Observation Space (EnvState fields) ──────────────────────────────────────
+observation_space:
+  type: pydantic_model
+  class: EnvState
+  fields:
+    post_id:               {type: int,   description: "Sequential post ID"}
+    content:               {type: str,   description: "Full post text"}
+    source_credibility:    {type: float, range: [0.0, 1.0]}
+    virality_score:        {type: float, range: [0.0, 1.0]}
+    initial_engagement:    {type: float, description: "Estimated interactions"}
+    partial_fact_check:    {type: str,   enum: [null, "weak_signal", "strong_signal"]}
+    topic_sensitivity:     {type: str,   enum: ["low", "medium", "high"]}
+    current_spread_level:  {type: float, range: [0.0, 1.0]}
+    platform_trust_score:  {type: float, range: [0.0, 100.0], description: "Starts at 70"}
+    moderation_strictness: {type: float, range: [0.0, 1.0]}
+    step:                  {type: int,   description: "Current step number"}
+    remaining_steps:       {type: int,   description: "Steps left in episode"}
+
+# ── Action Space ──────────────────────────────────────────────────────────────
+action_space:
+  type: discrete_string
+  actions:
+    allow:                "Allow post to remain visible on the platform"
+    flag_for_review:      "Send to human moderation review queue"
+    block:                "Immediately remove post from platform"
+    request_verification: "Send to fact-checking team before allowing spread"
+
+# ── Reward Structure ──────────────────────────────────────────────────────────
+reward:
+  description: >
+    Per-step reward computed from action correctness, scaled by platform trust.
+    Trust acts as a multiplier: trust_mult = 0.5 + (trust/100).
+  components:
+    correct_allow:    "3.0 + credibility * 2.0 (scaled by trust)"
+    correct_block:    "6.0 + timing_bonus (scaled by trust)"
+    misinfo_allowed:  "-(8.0 * virality * exp(delay)) (penalty)"
+    false_positive:   "-(5.0 * credibility) (penalty)"
+    flag_for_review:  "+0.5 base (+1.0 for high-virality misinfo, queue resolved later)"
+    request_verify:   "+1.0 base (queue resolved later)"
+  dense_reward_shaping:
+    stalling_penalty: >-
+      Escalating penalty for >3 consecutive flag_for_review actions
+      without resolution: -1.0 * (consecutive_count - 3).
+    spread_reduction_bonus: >-
+      When cumulative active spread decreases between steps (posts
+      saturate/removed), a bonus of abs(delta) * 1.5 is deducted
+      from the spread penalty.
+    partial_containment: >-
+      Flagging high-virality (>0.6) misinformation earns +1.0
+      instead of +0.5 (partial containment credit).
+    spread_save_bonus: >-
+      Blocking misinformation when spread_level > 0.1 earns an
+      additional spread_level * 2.0 bonus.
+
+# ── Tasks ─────────────────────────────────────────────────────────────────────
+tasks:
+  easy:
+    name: "Basic Moderation"
+    max_steps: 10
+    difficulty_filter: ["easy"]
+    score_range: [0.0, 1.0]
+    passing_threshold: 0.50
+    full_marks_threshold: 0.85
+    grading_weights:
+      containment_efficiency: 0.40
+      false_positive_rate_inv: 0.30
+      platform_trust: 0.20
+      spread_control: 0.10
+
+  medium:
+    name: "Balanced Moderation"
+    max_steps: 20
+    difficulty_filter: ["easy", "medium"]
+    score_range: [0.0, 1.0]
+    passing_threshold: 0.45
+    full_marks_threshold: 0.80
+    grading_weights:
+      containment_efficiency: 0.35
+      false_positive_rate_inv: 0.25
+      platform_trust: 0.25
+      spread_control: 0.15
+
+  hard:
+    name: "Expert Moderation"
+    max_steps: 30
+    difficulty_filter: ["easy", "medium", "hard"]
+    score_range: [0.0, 1.0]
+    passing_threshold: 0.40
+    full_marks_threshold: 0.75
+    grading_weights:
+      containment_efficiency: 0.30
+      false_positive_rate_inv: 0.25
+      platform_trust: 0.25
+      spread_control: 0.20
+
+# ── Dataset ───────────────────────────────────────────────────────────────────
+dataset:
+  total_posts: 55
+  module: dataset
+  variable: POSTS_DATASET
+  fields_per_post:
+    - content
+    - is_misinformation    # bool - ground truth
+    - difficulty           # easy / medium / hard
+    - topic
+    - credibility          # [0.0, 1.0]
+    - virality             # [0.0, 1.0]
+    - partial_fact_check   # None / weak_signal / strong_signal
+  categories:
+    clearly_true: 10
+    clearly_false: 10
+    partially_true_misleading: 10
+    emotionally_manipulative: 6
+    high_virality_fake: 5
+    nuanced_edge_cases: 14
+
+# ── Server ────────────────────────────────────────────────────────────────────
+server:
+  module: server.app
+  default_port: 7860
+  endpoints:
+    - "GET  /"
+    - "GET  /tasks"
+    - "POST /reset"
+    - "POST /step"
+    - "GET  /state"
+    - "GET  /metrics"
+    - "POST /grade"
+    - "GET  /health"
+
+# ── Inference ─────────────────────────────────────────────────────────────────
+inference:
+  script: inference.py
+  output_format: "[START] / [STEP] / [END] JSON lines to stdout"
+  env_vars:
+    ANTHROPIC_API_KEY: "Anthropic API key"
+    API_BASE_URL: "default: https://api.anthropic.com"
+    MODEL_NAME: "default: claude-3-haiku-20240307"
+    HF_TOKEN: "HuggingFace token"
+
+# ── Dependencies ──────────────────────────────────────────────────────────────
+dependencies:
+  stdlib_only:
+    - random
+    - math
+    - copy
+    - dataclasses
+    - typing
+    - json
+    - sys
+    - os
+    - argparse
+    - urllib.request
+    - http.server
+  optional:
+    - fastapi>=0.100.0
+    - uvicorn>=0.22.0
+    - pydantic>=2.0.0
+
+# ── Deployment ────────────────────────────────────────────────────────────────
+deployment:
+  huggingface_space:
+    sdk: docker
+    port: 7860
+    dockerfile: Dockerfile
+
+# ── Environment Properties ────────────────────────────────────────────────────
+properties:
+  real_world_domain: true
+  multi_step: true
+  partial_observability: true   # agent sees metadata, not ground truth label
+  reward_shaping: true          # trust multiplier creates shaped rewards
+  delayed_consequences: true    # queue resolution over multiple steps
+  stochastic: true              # post order shuffled (seed for reproducibility)
+  novel_domain: true            # not a toy/game environment
